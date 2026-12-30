@@ -31,7 +31,7 @@ def search_osdr_studies(term: str, size: int = 5, timeout: int = 12) -> List[Dic
 
 def fetch_study_metadata(osd_id: str, timeout: int = 12) -> Dict[str, Any]:
     clean = str(osd_id).upper().replace("OSD-", "").strip()
-    if not clean.isdigit():
+    if not (clean.isascii() and clean.isdigit()):
         raise ValueError(f"Invalid OSD study id: {osd_id!r} (expected digits, e.g. 'OSD-903')")
     req = urllib.request.Request(OSDR_META_URL.format(osd_id=clean), headers={"User-Agent": "NASA-OSDR-Discovery/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
