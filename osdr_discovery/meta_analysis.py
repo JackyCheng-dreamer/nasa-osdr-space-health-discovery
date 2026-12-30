@@ -52,22 +52,32 @@ def dersimonian_laird_meta(effects: List[StudyEffect]) -> Dict[str, float]:
         }
 
     # Scale inverse-variance weights by min variance to prevent w*w overflow for tiny variances
+    # Separate one anchor weight (1.0) so c_scaled has ZERO precision cancellation at extreme variance ratios
     min_var = min(float(e.variance) for e in effects)
     w_scaled = [min_var / float(e.variance) for e in effects]
     sum_ws = sum(w_scaled)
     mu_fe = sum(ws * float(e.effect) for ws, e in zip(w_scaled, effects)) / sum_ws
-    q = sum((ws / min_var) * ((float(e.effect) - mu_fe) ** 2) for ws, e in zip(w_scaled, effects))
-    c_scaled = sum_ws - (sum(ws * ws for ws in w_scaled) / sum_ws)
-    tau2 = max(0.0, ((q - (k - 1)) * min_var) / c_scaled) if c_scaled > 0.0 else 0.0
-    i2 = max(0.0, ((q - (k - 1)) / q) * 100.0) if q > (k - 1) and q > 0.0 else 0.0
+    q_scaled = sum(ws * ((float(e.effect) - mu_fe) ** 2) for ws, e in zip(w_scaled, effects))
+    anchor_idx = max(range(k), key=lambda i: w_scaled[i])
+    w_rest = [ws for idx, ws in enumerate(w_scaled) if idx != anchor_idx]
+    rest = sum(w_rest)
+    c_scaled = (2.0 * rest + rest * rest - sum(ws * ws for ws in w_rest)) / (1.0 + rest)
+    df_scaled = (k - 1) * min_var
+    if q_scaled > 0.0:
+        q_ratio = q_scaled / min_var
+        q = q_ratio if math.isfinite(q_ratio) else float("inf")
+    else:
+        q = 0.0
+    tau2 = max(0.0, (q_scaled - df_scaled) / c_scaled) if (q_scaled > df_scaled and c_scaled > 0.0) else 0.0
+    i2 = max(0.0, ((q_scaled - df_scaled) / q_scaled) * 100.0) if (q_scaled > df_scaled and q_scaled > 0.0) else 0.0
 
     # Random-effects weights scaled by (min_var + tau2) for full numerical stability
-    scale_re = min_var + tau2
-    w_re_s = [scale_re / (float(e.variance) + tau2) for e in effects]
+    min_vt = min(float(e.variance) + tau2 for e in effects)
+    w_re_s = [min_vt / (float(e.variance) + tau2) for e in effects]
     sum_w_re_s = sum(w_re_s)
     mu_re = sum(w * float(e.effect) for w, e in zip(w_re_s, effects)) / sum_w_re_s
-    se_re = math.sqrt(scale_re / sum_w_re_s)
-    z_re = mu_re / se_re
+    se_re = math.sqrt(min_vt / sum_w_re_s)
+    z_re = mu_re / se_re if se_re > 0.0 else (0.0 if mu_re == 0.0 else math.copysign(float("inf"), mu_re))
     return {
         "k": float(k),
         "pooled_effect": mu_re,
@@ -80,6 +90,18 @@ def dersimonian_laird_meta(effects: List[StudyEffect]) -> Dict[str, float]:
         "z_score": z_re,
         "p_value": _norm_two_sided_p(z_re),
     }
+
+
+def leave_one_out_meta(effects: List[StudyEffect]) -> List[Dict[str, object]]:
+    """Run leave-one-out sensitivity pooling (requires >= 3 studies)."""
+    if len(effects) < 3:
+        raise ValueError("leave_one_out_meta requires at least 3 studies")
+    out: List[Dict[str, object]] = []
+    for i, omitted in enumerate(effects):
+        sub = [e for j, e in enumerate(effects) if j != i]
+        res = dersimonian_laird_meta(sub)
+        out.append({"omitted_study_id": omitted.study_id, **res})
+    return out
 
 
 def benjamini_hochberg_fdr(p_values: List[float]) -> List[float]:
